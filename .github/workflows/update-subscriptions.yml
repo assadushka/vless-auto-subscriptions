@@ -1,0 +1,130 @@
+name: Update VLESS Subscriptions
+
+on:
+  # Облачный запуск отключён, чтобы не перезатирать локальную проверку из РФ
+  # schedule:
+  #   - cron: '*/5 * * * *'
+  # Ручной запуск
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+# Не допускаем параллельных запусков, чтобы не было гонок при git push
+concurrency:
+  group: update-subscriptions
+  cancel-in-progress: false
+
+jobs:
+  update-subscriptions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        token: ${{ secrets.GH_TOKEN || github.token }}
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Run tests
+      run: npm test
+
+    - name: Install xray-core
+      run: |
+        XRAY_VERSION="v26.12.22"
+        XRAY_SHA256="70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e"
+        curl -fsSL "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-linux-64.zip" -o /tmp/xray.zip
+        echo "${XRAY_SHA256}  /tmp/xray.zip" | sha256sum -c -
+        unzip -qo /tmp/xray.zip -d /tmp/xray
+        chmod +x /tmp/xray/xray
+        echo "XRAY_BIN=/tmp/xray/xray" >> "$GITHUB_ENV"
+
+    - name: Update subscriptions
+      env:
+        DOCTOR_ALERT_FILE: ${{ runner.temp }}/doctor-alert.md
+        SOURCES_CONFIG: ${{ secrets.SOURCES_CONFIG }}
+      run: npm run update
+
+    - name: AutoDoctor issue alert
+      if: always()
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ALERT_FILE: ${{ runner.temp }}/doctor-alert.md
+      run: |
+        TITLE="[AutoDoctor] Проблема обновления подписок"
+        ISSUE_NUM=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"$TITLE\" in:title" --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n1)
+        if [ -f "$ALERT_FILE" ]; then
+          BODY=$(cat "$ALERT_FILE")
+          if [ -z "$ISSUE_NUM" ]; then
+            gh issue create --repo "${{ github.repository }}" --title "$TITLE" --body "$BODY"
+          else
+            gh issue comment "$ISSUE_NUM" --repo "${{ github.repository }}" --body "$BODY"
+          fi
+        elif [ -n "$ISSUE_NUM" ]; then
+          gh issue close "$ISSUE_NUM" --repo "${{ github.repository }}" --comment "Восстановлено автоматически в запуске ${{ github.run_id }}."
+        fi
+
+    - name: Configure Git
+      run: |
+        git config --global user.name "GitHub Actions"
+        git config --global user.email "actions@github.com"
+
+    - name: Commit and push if changed
+      run: |
+        for f in pc_subscription.txt geo-cache.json; do
+          [ -f "$f" ] && git add "$f"
+        done
+        if git diff --staged --quiet; then
+          echo "No changes to commit"
+        else
+          git commit -m "🤖 Auto-update subscriptions $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git pull --rebase --autostash
+          git push
+          echo "Changes committed and pushed"
+        fi
+
+    - name: Publish to secret Gist
+      env:
+        GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+        GIST_ID: ${{ secrets.GIST_ID }}
+      run: |
+        if [ -z "$GIST_TOKEN" ] || [ -z "$GIST_ID" ]; then
+          echo "Gist is not configured (GIST_TOKEN / GIST_ID secrets), skipping"
+          exit 0
+        fi
+        rm -rf "$RUNNER_TEMP/gist"
+        ASKPASS_SCRIPT="$RUNNER_TEMP/git-askpass.sh"
+        printf '#!/bin/sh\necho "%s"\n' "$GIST_TOKEN" > "$ASKPASS_SCRIPT"
+        chmod 700 "$ASKPASS_SCRIPT"
+        GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASKPASS_SCRIPT" git clone "https://assadushka@gist.github.com/${GIST_ID}.git" "$RUNNER_TEMP/gist"
+        for f in pc_subscription.txt; do
+          [ -f "$f" ] && cp "$f" "$RUNNER_TEMP/gist/$f"
+        done
+        cd "$RUNNER_TEMP/gist"
+        git add -A
+        if git diff --staged --quiet; then
+          echo "Gist is up to date"
+        else
+          git commit -m "Update subscriptions $(date -u +'%Y-%m-%d %H:%M UTC')"
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASKPASS_SCRIPT" git push
+          echo "Gist updated"
+        fi
+        rm -f "$ASKPASS_SCRIPT"
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: subscription-files
+        path: |
+          pc_subscription.txt
+        retention-days: 7

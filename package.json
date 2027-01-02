@@ -1,0 +1,26 @@
+{
+  "name": "vless-auto-subscriptions",
+  "version": "1.1.0",
+  "description": "Auto-updating VLESS subscriptions with fastest servers",
+  "main": "scripts/update.js",
+  "scripts": {
+    "update": "node scripts/update.js",
+    "test": "node --test tests/update.test.js"
+  },
+  "dependencies": {},
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/assadushka/vless-auto-subscriptions.git"
+  },
+  "keywords": [
+    "vless",
+    "vpn",
+    "subscription",
+    "auto-update"
+  ],
+  "author": "assadushka",
+  "license": "MIT"
+}
